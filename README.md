@@ -1,9 +1,14 @@
 # LiveSub Agent
 
-一套面向 **AI Coding Agent**（Antigravity / Claude Code / Codex / Cursor 等）打造的**全平台（Windows / macOS / Linux）日语与英日混唱演唱会（Live）全自动多轨双语字幕制作工作流与工具链**。
+一套**基于 Gemini 生态**打造的**全平台（Windows / macOS / Linux）日语与英日混唱演唱会（Live）全自动多轨双语字幕制作工作流与工具链**。
 
-只需将任意路径的演唱会视频（MKV / MP4 / FLAC）交给 Agent，即可全自动完成：
+只需将任意路径的演唱会视频（MKV / MP4 / FLAC）交给具备原生音频理解能力的 AI Agent，即可全自动完成：
 **联网建档与 Setlist 整理 → 双语 LRC 歌词抓取 → Gemini Transcribe 1 混合转录与三级盲区兜底 → 日语读音字级防漂移预对齐 → L1/L2 复调和声本地直听拆轨 → 100% MC 手工精翻与专名纠偏 → 17 项格式门禁 + 本地 `MMS_FA` 音素级 CTC 强制对齐独立审计 → 1080p 蓝光级多轨 ASS 成品交付**。
+
+> **🤖 模型与 Agent 前置要求（必读）**
+> - 本项目是一套**基于 Gemini 的工作流**，其中 L2 复调和声拆轨、P1 风险切片复核与盲区听辨环节均依赖 Agent 直接读取本地音频片段进行听辨。
+> - **默认推荐**：使用 **Antigravity（反重力）+ Gemini 4** 运行完整工作流（全链路实测通过）。
+> - **其他模型兼容性**：如需切换其他模型/Agent 运行，**目标模型及客户端必须支持原生音频流输入**；**GPT 6.3a** 理论上也支持该能力，但目前**尚未经过实测**，请自行验证。
 
 ---
 
@@ -158,7 +163,7 @@ python -m venv audio_separator/.venv
 
 ### 方式 A：交给 AI Agent 全自动一条龙（推荐）
 
-在支持 `AGENTS.md` / `.agents/skills/` 的 Agent 中打开本仓库，直接发送：
+默认推荐使用 **Antigravity（反重力）+ Gemini 4** 打开本仓库（其他支持 `AGENTS.md` / `.agents/skills/` 且**支持原生音频流输入**的模型/Agent 也可接入；例如 **GPT 6.3a** 理论上支持但尚未实测），直接发送：
 
 > 帮我生成 `/path/to/concert.mkv` 的中日双语字幕
 

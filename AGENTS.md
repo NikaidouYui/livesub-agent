@@ -1,6 +1,7 @@
 # Agent 全局工作流、硬性交付门禁与路径约束（全平台通用）
 
-> 本文件是本仓库面向所有 AI Agent（Antigravity / Claude Code / Codex / Cursor 等）的**唯一规范真相源**，完整支持 **Windows / macOS / Linux**。
+> 本文件是本仓库面向 AI Agent 的**唯一规范真相源**，完整支持 **Windows / macOS / Linux**。
+> 本工作流**基于 Gemini 生态**设计，默认推荐使用 **Antigravity（反重力）+ Gemini 4**；若使用其他模型，需确保其支持**原生音频流输入**以完成本地切片直听复核（**GPT 6.3a** 理论上亦支持，但尚未经过实测）。
 > 工作区根（`./`）≠ 单场 Live 项目根（`live/<livename>/`）。
 
 | 名称 | 典型路径 | 用途 |
