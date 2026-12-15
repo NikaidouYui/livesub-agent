@@ -11,9 +11,29 @@
 
 ---
 
-## 一、Live 字幕一键全自动默认工作流（任意路径直入）
+## 一、启动前环境硬检与禁止静默降级（必做前置门禁）
 
-当用户给出**任意本地路径 / 外接硬盘 / NAS 视频或音频路径**（如 `/media/live/concert.mkv`、`~/Movies/concert.mkv` 或 `D:\Concerts\concert.mkv`）并要求生成该场演唱会的中日双语字幕时，**默认直接按以下 6 步端到端全自动执行**（无需先暂停询问是否迁移路径，也无需用户手动提取 FLAC）：
+本工作流的全部增强能力（**二级局部 `Kim_Vocal_2` 人声分离兜底、三级局部 GPU Whisper 兜底、前置 CTC+RMS 物理起止精校、交付前 `--ctc-audit` 独立物理裁判**）**均为默认启用项，禁止被当作“可选项”静默跳过**。
+
+在启动任何 Live 字幕转录或精修流程前，**必须先执行启动检查**：
+```bash
+python gemini_hybrid_asr.py --check-env
+python gemini_hybrid_asr.py --self-check
+```
+并校验以下全部就绪条件：
+1. 基础依赖：`gemini_api_key_set=true`、`pykakasi_installed=true`、`ffmpeg_available=true`、`ffprobe_available=true`；
+2. 本地 GPU / CTC 依赖：`local_gpu_venv_exists=true`，且 `local_gpu_python` 对应环境可正常导入 `torch` 与 `torchaudio`（可用 CUDA/MPS 加速为佳）。
+
+**强制提示与禁止静默降级规则**：
+- 若任意依赖缺失、环境配置不足（如 `local_gpu_venv_exists=false`、缺少 `torchaudio`、未启用 CUDA、或 `LOCAL_GPU_PYTHON` 未指向已有虚拟环境），**严禁私自附加 `--skip-ctc-refine` / `--skip-vocal-gemini` / `--skip-local-fallback` 或省略 `--ctc-audit` 静默降级跑完**；
+- **必须第一时间向用户明确提示说明**：指出当前缺失的具体环境/配置、对最终精度可能带来的具体影响（如无 CTC 会导致 0.5~1.0s 级起唱吞首字与尾音早切、无局部人声兜底会导致密集编曲段覆盖下降），并给出补装/配置方案（如设置 `LOCAL_GPU_PYTHON`、建立 `audio_separator/.venv` 或安装 `requirements-gpu.txt`）；
+- **只有在用户明确确认接受降级方案后**，才允许显式传入 `--skip-*` 参数或省略 `--ctc-audit` 继续执行。
+
+---
+
+## 二、Live 字幕一键全自动默认工作流（任意路径直入）
+
+当启动前环境检查全部通过后，用户给出**任意本地路径 / 外接硬盘 / NAS 视频或音频路径**（如 `/media/live/concert.mkv`、`~/Movies/concert.mkv` 或 `D:\Concerts\concert.mkv`）要求生成该场演唱会的中日双语字幕时，**默认直接按以下 6 步端到端全自动执行**（无需先暂停询问是否迁移路径，也无需用户手动提取 FLAC）：
 
 1. **自动建档（原视频原地只读）**：
    - 严禁拷贝大体积源视频到工作区；直接在 `live/<livename>/` 创建或复用规范项目目录。
@@ -24,7 +44,7 @@
    - 先用 `ffprobe` 探测源视频音轨（多音轨时优先选立体声原混音轨，传 `--audio-stream`）；若演出含大量纯英文或英日混唱，开启多语种无缝切换：
      - **macOS / Linux (bash/zsh)**：`--language ""`
      - **Windows PowerShell 5.1**：`'--language='`
-   - 运行（无本地 GPU 或暂未安装 `audio_separator/.venv` 时，可加 `--skip-vocal-gemini --skip-local-fallback` 走纯云端 Gemini 模式）：
+   - **默认全功能运行**（不加任何 `--skip-*`，完整启用三级兜底 + 前置纯人声 CTC+RMS 物理精校；仅在用户明确授权降级时才可加 `--skip-vocal-gemini` / `--skip-local-fallback` / `--skip-ctc-refine`）：
      ```bash
      python gemini_hybrid_asr.py "<源视频绝对路径>" \
        --lyrics-dir "live/<livename>/歌词" \
@@ -42,8 +62,8 @@
      - 核查 `.report.json` 全部告警段、低锚定曲目、现场删段/加唱与正篇之外的隐藏特典曲；
      - 合并碎句、剔除纯噪音/水印/元数据，并依据 `.words.json` 毫秒锚点精准修整边界；
      - **严禁未听辨盲猜硬编码**：对任何超过 2 秒的时间轴大改动或零词空洞区间，必须依据 `.words.json` 真实锚点或本地切片亲耳听辨后再写入。
-5. **双门禁 + 可选本地 CTC 强制对齐独立审计 & 正式成品落盘**：
-   - 成品交付前必须运行统一审计命令（已配 PyTorch/torchaudio 环境时加 `--ctc-audit`，CUDA / Apple Silicon MPS / CPU 均可运行；无 PyTorch 环境时省略 `--ctc-audit`）：
+5. **双门禁 + 本地 CTC 强制对齐独立审计（默认必开）& 正式成品落盘**：
+   - 成品交付前**默认必须运行含 `--ctc-audit` 的统一审计命令**（CUDA / Apple Silicon MPS / CPU 均可运行；若环境缺少 `torchaudio` 必须先向用户提示说明，仅在用户明确确认后才可省略 `--ctc-audit`）：
      ```bash
      python gemini_hybrid_asr.py --audit-ass "live/<livename>/<livename>.ja-zh.ass" \
        --ctc-audit \
@@ -69,7 +89,7 @@ live/<livename>/
 
 ---
 
-## 二、路径与临时产物硬性约束（防污染工作区根）
+## 三、路径与临时产物硬性约束（防污染工作区根）
 
 ### 禁止
 1. **禁止**在工作区根创建或写入 `tmp_*`、`tmp-*`、`temp_*`、`*.tmp.py`、一次性 `fill_*.py` / `fix_*.py`。

@@ -29,22 +29,24 @@ description: 使用 Gemini Transcribe 1 + 局部 GPU 兜底 + 日语读音字级
 
 # Agent 调用流程
 
-## 1. 环境与逻辑自检
+## 1. 启动前环境与逻辑硬检（禁止静默降级）
 在工作区根目录执行（Windows / macOS / Linux 通用）：
 ```bash
 python gemini_hybrid_asr.py --check-env
 python gemini_hybrid_asr.py --self-check
 ```
-确认 `gemini_api_key_set=true`、`pykakasi_installed=true`、`ffmpeg_available=true`、`ffprobe_available=true`。如需启用本地二级/三级兜底或 `--ctc-audit`，同时确认 `local_gpu_venv_exists=true`。
+确认 `gemini_api_key_set=true`、`pykakasi_installed=true`、`ffmpeg_available=true`、`ffprobe_available=true` 且 **`local_gpu_venv_exists=true`**（并核实 `local_gpu_python` 可导入 `torch` 与 `torchaudio`）。
+- **默认全功能启用**：二级局部人声分离兜底、三级局部 GPU Whisper 兜底、前置纯人声 CTC+RMS 精校与交付前 `--ctc-audit` **均默认启用，不得当作可选项静默跳过**；
+- **缺失即提示**：若 `--check-env` 发现 `local_gpu_venv_exists=false` 或缺少 `torchaudio`/GPU 配置，必须立即向用户说明缺失项、精度影响与配置指引（如设置 `LOCAL_GPU_PYTHON` 或创建 `audio_separator/.venv`），**仅在用户明确授权降级后**才可加 `--skip-*` 或省略 `--ctc-audit`。
 
 ## 2. 启动混合转录与预对齐流水线
-- **标准推荐（默认开启三级兜底，通杀乐队 Live 与户外 EDM/重混响 Live）**：
+- **标准默认（全功能开启：三级兜底 + 前置纯人声 CTC+RMS 精校，通杀乐队 Live 与户外 EDM/重混响 Live）**：
   ```bash
   python gemini_hybrid_asr.py "/path/to/concert.mkv" --lyrics-dir "live/<livename>/歌词" --work-dir "live/<livename>/asr-analysis/gemini-hybrid" --output-stem "<livename>" --workers 2
   ```
-- **纯云端 Gemini 模式（全平台免本地 GPU，仅用 Gemini 一级 45s 上下文兜底）**：
+- **纯云端降级模式（仅在向用户提示环境不足并获用户明确同意后使用）**：
   ```bash
-  python gemini_hybrid_asr.py "/path/to/concert.mkv" --workers 2 --skip-vocal-gemini --skip-local-fallback
+  python gemini_hybrid_asr.py "/path/to/concert.mkv" --workers 2 --skip-vocal-gemini --skip-local-fallback --skip-ctc-refine
   ```
 - **多语种 / 大量英日混唱 Live**：开启原生英日无缝切换：
   ```bash
