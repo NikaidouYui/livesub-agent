@@ -1,0 +1,6 @@
+# 核心必需依赖（日语读音转换，用于字级防漂移歌词对齐与 CTC 罗马音映射）
+pykakasi>=2.2.1
+
+# 歌词下载工具链（lyrics/lyric_cli.py + netease_crypto.py）依赖
+pycryptodome>=3.19.0
+rsa>=4.9

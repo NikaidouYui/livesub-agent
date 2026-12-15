@@ -1,0 +1,8 @@
+# 可选：本地局部人声分离兜底、Faster-Whisper 回退与 Meta MMS_FA 音素级 CTC 强制对齐独立裁判
+# 建议安装到独立虚拟环境 audio_separator/.venv 中：
+#   - Windows/Linux (CUDA): 先安装对应 CUDA 版本的 torch / torchaudio，再 pip install -r requirements-gpu.txt
+#   - macOS (Apple Silicon): pip install torch torchaudio audio-separator faster-whisper
+audio-separator>=0.24.0
+faster-whisper>=1.0.3
+onnxruntime-gpu>=1.18.0; sys_platform != "darwin"
+onnxruntime>=1.18.0; sys_platform == "darwin"
