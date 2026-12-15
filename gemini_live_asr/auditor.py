@@ -306,6 +306,129 @@ def detect_short_cues_with_gap(
     return findings
 
 
+def detect_suspicious_mc_cues(
+    src_cues: list[dict],
+    words: list[dict] | None = None,
+    coarse_step_min_sec: float = 0.80,
+    coarse_step_min_words: int = 3,
+    tail_attach_max_sec: float = 2.00,
+    tail_after_gap_min_sec: float = 4.00,
+    short_mc_max_dur_sec: float = 2.50,
+    short_mc_max_chars: int = 10,
+) -> list[dict]:
+    """
+    探针 1c：针对 MC 轨的高危幻觉自动标危（仅报 P1 并切短音频直听核销，避免误杀真实 MC）：
+      1. MC_COARSE_UNIFORM_STEP：MC 落入上游超大步长（>=0.80s 连续 >=3 词）等步长伪插值段且字速偏低，
+         典型表现为掌声/尾奏/欢呼期间被拉丝误识的幻觉碎片；
+      2. TAIL_ISOLATED_SHORT_MC：紧邻主唱歌词末尾（<=2.0s 内）且后方存在 >=4.0s 空白的孤立短 MC，
+         典型表现为曲尾合唱吟唱/混响被误识成短问候（如“谢谢/감사합니다”）。
+    """
+    findings: list[dict] = []
+    if not src_cues:
+        return findings
+
+    # 1. 预扫 words.json 中的超大步长等步长伪插值区间
+    coarse_runs: list[tuple[float, float, float, int]] = []
+    if words:
+        ws = sorted(words, key=lambda w: (float(w.get("start", 0.0)), float(w.get("end", 0.0))))
+        i = 0
+        n = len(ws)
+        while i < n:
+            d0 = float(ws[i].get("end", 0.0)) - float(ws[i].get("start", 0.0))
+            if d0 < coarse_step_min_sec:
+                i += 1
+                continue
+            j = i + 1
+            while j < n:
+                dj = float(ws[j].get("end", 0.0)) - float(ws[j].get("start", 0.0))
+                gap = float(ws[j].get("start", 0.0)) - float(ws[j - 1].get("end", 0.0))
+                if abs(dj - d0) <= 0.04 and -0.02 <= gap <= 0.08:
+                    j += 1
+                else:
+                    break
+            if j - i >= coarse_step_min_words:
+                coarse_runs.append(
+                    (
+                        float(ws[i]["start"]),
+                        float(ws[j - 1]["end"]),
+                        d0,
+                        j - i,
+                    )
+                )
+                i = j
+            else:
+                i += 1
+
+    bottom = sorted(
+        [c for c in src_cues if c["track"] in ("Main", "MC")],
+        key=lambda x: (x["start"], x["end"], x.get("lineno", 0)),
+    )
+
+    for idx, c in enumerate(bottom):
+        if c["track"] != "MC":
+            continue
+        st = float(c["start"])
+        ed = float(c["end"])
+        dur = max(0.01, ed - st)
+        text = str(c.get("text", "")).strip()
+        # 统计有效字符（保留中日韩文与英文字母数字）
+        eff_chars = len(re.sub(r"[\s\W_]+", "", text))
+
+        # 子规则 A：大步长等步长伪插值 MC
+        matched_coarse = None
+        for r_st, r_ed, r_step, r_cnt in coarse_runs:
+            ov = min(ed, r_ed) - max(st, r_st)
+            if ov <= 0.0:
+                continue
+            ov_ratio = ov / dur
+            char_rate = eff_chars / dur
+            if (dur >= 4.0 and ov >= 1.5) or (ov_ratio >= 0.60 and char_rate < 1.8):
+                matched_coarse = (r_step, r_cnt)
+                break
+        if matched_coarse is not None:
+            r_step, r_cnt = matched_coarse
+            findings.append(
+                {
+                    "severity": "P1",
+                    "type": "MC_COARSE_UNIFORM_STEP",
+                    "lineno": c["lineno"],
+                    "start": round(st, 2),
+                    "end": round(ed, 2),
+                    "detail": (
+                        f"MC 命中上游大步长等步长伪插值 (step={r_step:.2f}s×{r_cnt}, 时长 {dur:.2f}s, "
+                        f"疑似掌声/尾奏拉丝幻觉待直听核销) | 「{text}」"
+                    ),
+                }
+            )
+
+        # 子规则 B：紧邻曲尾的孤立短 MC
+        prev_c = bottom[idx - 1] if idx > 0 else None
+        next_c = bottom[idx + 1] if idx + 1 < len(bottom) else None
+        if prev_c is not None and prev_c["track"] == "Main":
+            gap_prev = st - float(prev_c["end"])
+            gap_next = (float(next_c["start"]) - ed) if next_c is not None else 10.0
+            if (
+                0.0 <= gap_prev <= tail_attach_max_sec
+                and gap_next >= tail_after_gap_min_sec
+                and dur <= short_mc_max_dur_sec
+                and 1 <= eff_chars <= short_mc_max_chars
+            ):
+                findings.append(
+                    {
+                        "severity": "P1",
+                        "type": "TAIL_ISOLATED_SHORT_MC",
+                        "lineno": c["lineno"],
+                        "start": round(st, 2),
+                        "end": round(ed, 2),
+                        "detail": (
+                            f"紧邻主歌尾句 ({gap_prev:.2f}s 后) 且后空 {gap_next:.1f}s 的孤立短 MC "
+                            f"({eff_chars}字/{dur:.2f}s, 疑似尾奏吟唱幻觉待直听核销) | 「{text}」"
+                        ),
+                    }
+                )
+    return findings
+
+
 def detect_ctc_coherent_block_drift(
     ctc_items: list[dict],
     lineno_to_song: dict[int, str] | None = None,
@@ -910,6 +1033,7 @@ def audit_final_ass(
     all_findings: list[dict] = []
     all_findings.extend(detect_orphan_asr_in_gaps(src_cues, words))
     all_findings.extend(detect_short_cues_with_gap(src_cues))
+    all_findings.extend(detect_suspicious_mc_cues(src_cues, words))
 
     vocal_for_missing: Path | None = None
     ff_for_missing = ffmpeg_bin

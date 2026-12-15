@@ -35,6 +35,7 @@ from gemini_live_asr.auditor import (
     check_ass_format_gate,
     detect_ctc_coherent_block_drift,
     detect_short_cues_with_gap,
+    detect_suspicious_mc_cues,
 )
 from gemini_live_asr.merger import build_live_cues, merge_overlapping_chunks
 from gemini_live_asr.pipeline import merge_vocal_gemini_words
@@ -401,6 +402,38 @@ class TestGeminiHybridCore(unittest.TestCase):
         self.assertEqual(len(post_mc), 1)
         self.assertIn("ありがとう", post_mc[0]["ja"])
         self.assertGreaterEqual(post_ctc_songs[0]["end"] - post_ctc_songs[0]["start"], 4.0)
+
+    def test_14_suspicious_mc_audit_probes(self) -> None:
+        """验证超大步长等步长 MC 与紧邻曲尾孤立短 MC 的 P1 探针及零误杀边界。"""
+        # 1. 大步长拉丝 MC 命中，正常语速等步长手写信 MC 不误报
+        coarse_words = [
+            {"text": ch, "start": 500.0 + i * 1.10, "end": 500.0 + (i + 1) * 1.10}
+            for i, ch in enumerate("ありがとう")
+        ]
+        normal_words = [
+            {"text": ch, "start": 600.0 + i * 0.24, "end": 600.0 + (i + 1) * 0.24}
+            for i, ch in enumerate("皆さん本当にありがとう")
+        ]
+        cues = [
+            {"lineno": 100, "track": "Main", "start": 490.0, "end": 495.0, "text": "また明日"},
+            {"lineno": 102, "track": "MC", "start": 500.0, "end": 505.5, "text": "ありがとう"},
+            {"lineno": 104, "track": "MC", "start": 600.0, "end": 602.4, "text": "皆さん本当にありがとう"},
+            # 2. 紧邻主歌末尾 <=2s 且后空 >=4s 的孤立短 MC 命中
+            {"lineno": 200, "track": "Main", "start": 824.76, "end": 827.94, "text": "また明日"},
+            {"lineno": 202, "track": "MC", "start": 828.36, "end": 829.70, "text": "감사합니다!"},
+            {"lineno": 204, "track": "MC", "start": 856.10, "end": 858.00, "text": "Thank you!"},
+            # 3. 紧邻曲尾但后续紧接连贯 MC 对话时不误报
+            {"lineno": 300, "track": "Main", "start": 900.0, "end": 903.0, "text": "最後の歌"},
+            {"lineno": 302, "track": "MC", "start": 903.5, "end": 904.8, "text": "ありがとう！"},
+            {"lineno": 304, "track": "MC", "start": 905.2, "end": 909.0, "text": "次の曲にいきましょう！"},
+        ]
+        fnds = detect_suspicious_mc_cues(cues, coarse_words + normal_words)
+        types_by_line = {(f["lineno"], f["type"]) for f in fnds}
+        self.assertIn((102, "MC_COARSE_UNIFORM_STEP"), types_by_line)
+        self.assertNotIn((104, "MC_COARSE_UNIFORM_STEP"), types_by_line)
+        self.assertIn((202, "TAIL_ISOLATED_SHORT_MC"), types_by_line)
+        self.assertNotIn((302, "TAIL_ISOLATED_SHORT_MC"), types_by_line)
+        self.assertTrue(all(f["severity"] == "P1" for f in fnds))
 
 
 if __name__ == "__main__":
