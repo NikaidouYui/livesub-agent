@@ -22,7 +22,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-from .aligner import parse_bilingual_lrc, to_phonetic
+from .aligner import detect_uniform_synthetic_indices, parse_bilingual_lrc, to_phonetic
 from .audio_ops import cut_stereo_mp3_clip, find_existing_preseparated_vocal, find_ffmpeg_tools, measure_clip_volume_db
 from .merger import format_srt_time, norm_ja
 
@@ -217,6 +217,7 @@ def detect_orphan_asr_in_gaps(
     if not words:
         return []
     words_sorted = sorted(words, key=lambda w: (float(w["start"]), float(w["end"])))
+    synth_indices = detect_uniform_synthetic_indices(words_sorted)
     intervals = sorted((c["start"] - pad_sec, c["end"] + pad_sec) for c in src_cues)
     merged: list[list[float]] = []
     for st, ed in intervals:
@@ -225,32 +226,46 @@ def detect_orphan_asr_in_gaps(
         else:
             merged[-1][1] = max(merged[-1][1], ed)
 
-    orphans: list[dict] = []
+    orphans: list[tuple[int, dict]] = []
     idx = 0
-    for w in words_sorted:
+    for wi, w in enumerate(words_sorted):
         wt = float(w["start"])
         while idx < len(merged) and merged[idx][1] < wt:
             idx += 1
         if idx < len(merged) and merged[idx][0] <= wt <= merged[idx][1]:
             continue
         if norm_ja(str(w.get("text", ""))):
-            orphans.append(w)
+            orphans.append((wi, w))
 
-    clusters: list[list[dict]] = []
-    for w in orphans:
-        if not clusters or float(w["start"]) - float(clusters[-1][-1]["end"]) > 3.2:
-            clusters.append([w])
+    clusters: list[list[tuple[int, dict]]] = []
+    for wi, w in orphans:
+        if not clusters or float(w["start"]) - float(clusters[-1][-1][1]["end"]) > 3.2:
+            clusters.append([(wi, w)])
         else:
-            clusters[-1].append(w)
+            clusters[-1].append((wi, w))
 
     findings: list[dict] = []
-    for cl in clusters:
+    for cl_pairs in clusters:
+        cl = [w for _, w in cl_pairs]
         txt = "".join(str(w.get("text", "")) for w in cl).strip()
         n_txt = norm_ja(txt)
         span = float(cl[-1]["end"]) - float(cl[0]["start"])
         # 过滤重复单字/语气词幻觉（如 "oh oh oh" 或单字母乱码）
         uniq_chars = len(set(n_txt))
         if len(cl) >= min_words and len(n_txt) >= min_chars and span >= min_span_sec and uniq_chars >= 4:
+            # 过滤 Gemini 脱锁后在纯间奏期产生的“等步长复读回声幻觉”（>=80% 属等步长伪插值且复读紧邻前 12s 已播字幕）
+            synth_ratio = sum(1 for wi, _ in cl_pairs if wi in synth_indices) / max(1, len(cl_pairs))
+            if synth_ratio >= 0.80:
+                cl_start = float(cl[0]["start"])
+                prev_text = "".join(
+                    str(c.get("text", ""))
+                    for c in src_cues
+                    if (cl_start - 12.0) <= float(c["end"]) <= (cl_start + 1.0)
+                )
+                prev_phon = to_phonetic(prev_text)
+                cl_phon = to_phonetic(txt)
+                if prev_phon and cl_phon and _best_substr_sim(cl_phon, prev_phon) >= 0.50:
+                    continue
             sev = "P0" if (span >= 3.0 or len(n_txt) >= 16) else "P1"
             findings.append(
                 {

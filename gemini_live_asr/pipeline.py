@@ -154,16 +154,12 @@ def _transcribe_one_chunk(
             return {"spec": spec, "resp": resp, "words": ws, "qc": qc, "cached": True}
 
     t0 = time.time()
-    file_info = client.upload_audio(spec["mp3"], mime_type="audio/mpeg")
-    try:
-        resp = client.transcribe_file_uri(
-            file_info["uri"],
-            mime_type=file_info.get("mimeType") or "audio/mpeg",
-            tag=f"chunk_{spec['idx']:02d}",
-        )
-    finally:
-        if clean_remote and file_info.get("name"):
-            client.delete_file_quiet(file_info["name"])
+    resp = client.transcribe_audio_file(
+        spec["mp3"],
+        mime_type="audio/mpeg",
+        tag=f"chunk_{spec['idx']:02d}",
+        clean_remote=clean_remote,
+    )
 
     ws = extract_word_infos(resp)
     qc = inspect_word_health(ws)
@@ -187,16 +183,12 @@ def _transcribe_one_chunk(
         ):
             s_mp3 = spec["mp3"].with_name(spec["mp3"].stem + f"_sub{si}.mp3")
             cut_mp3_clip(ffmpeg_bin, src_mp3, s_st, s_ed - s_st, s_mp3)
-            fi2 = client.upload_audio(s_mp3, mime_type="audio/mpeg")
-            try:
-                r2 = client.transcribe_file_uri(
-                    fi2["uri"],
-                    mime_type=fi2.get("mimeType") or "audio/mpeg",
-                    tag=f"chunk_{spec['idx']:02d}_sub{si}",
-                )
-            finally:
-                if clean_remote and fi2.get("name"):
-                    client.delete_file_quiet(fi2["name"])
+            r2 = client.transcribe_audio_file(
+                s_mp3,
+                mime_type="audio/mpeg",
+                tag=f"chunk_{spec['idx']:02d}_sub{si}",
+                clean_remote=clean_remote,
+            )
             sub_res.append({"spec": {"idx": si, "start": s_st, "end": s_ed}, "resp": r2, "words": extract_word_infos(r2)})
 
         merged_abs = merge_overlapping_chunks(sub_res)
@@ -372,14 +364,12 @@ def _run_gemini_context_backfill(
         if resp_path.exists():
             resp = json.loads(resp_path.read_text(encoding="utf-8"))
         else:
-            fi = client.upload_audio(mp3, mime_type="audio/mpeg")
-            try:
-                resp = client.transcribe_file_uri(
-                    fi["uri"], mime_type=fi.get("mimeType") or "audio/mpeg", tag=tag
-                )
-            finally:
-                if clean_remote and fi.get("name"):
-                    client.delete_file_quiet(fi["name"])
+            resp = client.transcribe_audio_file(
+                mp3,
+                mime_type="audio/mpeg",
+                tag=tag,
+                clean_remote=clean_remote,
+            )
             if resp.get("status") == "completed":
                 resp_path.write_text(json.dumps(resp, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -543,14 +533,12 @@ def _run_vocal_gemini_backfill(
                 audio_stream_spec=audio_stream_spec,
             )
             cut_mp3_clip(ffmpeg_bin, vocal_flac, 0.0, dur, vocal_mp3)
-            fi = client.upload_audio(vocal_mp3, mime_type="audio/mpeg")
-            try:
-                resp = client.transcribe_file_uri(
-                    fi["uri"], mime_type=fi.get("mimeType") or "audio/mpeg", tag=tag
-                )
-            finally:
-                if clean_remote and fi.get("name"):
-                    client.delete_file_quiet(fi["name"])
+            resp = client.transcribe_audio_file(
+                vocal_mp3,
+                mime_type="audio/mpeg",
+                tag=tag,
+                clean_remote=clean_remote,
+            )
 
         raw_ws = extract_word_infos(resp)
         qc = inspect_word_health(raw_ws)
@@ -570,14 +558,12 @@ def _run_vocal_gemini_backfill(
             for si, (s_st, s_ed) in enumerate([(0.0, half + 6.0), (half, dur)]):
                 s_mp3 = vocal_dir / f"{tag}_sub{si}.mp3"
                 cut_mp3_clip(ffmpeg_bin, vocal_flac, s_st, s_ed - s_st, s_mp3)
-                fi2 = client.upload_audio(s_mp3, mime_type="audio/mpeg")
-                try:
-                    r2 = client.transcribe_file_uri(
-                        fi2["uri"], mime_type=fi2.get("mimeType") or "audio/mpeg", tag=f"{tag}_sub{si}"
-                    )
-                finally:
-                    if clean_remote and fi2.get("name"):
-                        client.delete_file_quiet(fi2["name"])
+                r2 = client.transcribe_audio_file(
+                    s_mp3,
+                    mime_type="audio/mpeg",
+                    tag=f"{tag}_sub{si}",
+                    clean_remote=clean_remote,
+                )
                 sub_res.append({"spec": {"idx": si, "start": s_st, "end": s_ed}, "resp": r2, "words": extract_word_infos(r2)})
             if all(r["resp"].get("status") == "completed" for r in sub_res):
                 merged_sub = merge_overlapping_chunks(sub_res)
@@ -698,6 +684,8 @@ def run_hybrid_pipeline(cfg: PipelineConfig) -> dict:
 
     # 3. 并发调用 Gemini Transcribe 1
     client = GeminiTranscribeClient(model=cfg.model, language_code=cfg.language_code)
+    if client.key_count > 1:
+        print(f"[Key池] 已加载 {client.key_count} 个 Gemini API Key，开启多线程 Round-Robin 轮询与 429 自动故障切换。", flush=True)
     t_gem = time.time()
     chunk_results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, cfg.workers)) as ex:

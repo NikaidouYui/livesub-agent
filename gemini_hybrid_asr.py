@@ -17,7 +17,7 @@ import re
 import sys
 from pathlib import Path
 
-from gemini_live_asr.api_client import DEFAULT_MODEL, DEFAULT_POLYPHONY_MODEL, has_api_key
+from gemini_live_asr.api_client import DEFAULT_MODEL, DEFAULT_POLYPHONY_MODEL, get_api_key_count, has_api_key
 from gemini_live_asr.audio_ops import find_ffmpeg_tools, find_local_gpu_python, repo_root
 from gemini_live_asr.auditor import audit_final_ass, format_audit_report_text
 from gemini_live_asr.pipeline import PipelineConfig, run_hybrid_pipeline
@@ -104,6 +104,7 @@ def run_check_env() -> int:
         "platform": f"{platform.system()} ({platform.machine()})",
         "python": sys.executable,
         "gemini_api_key_set": has_api_key(),
+        "gemini_api_key_count": get_api_key_count(),
         "pykakasi_installed": bool(importlib.util.find_spec("pykakasi")),
         "ffmpeg": ff,
         "ffmpeg_available": ff_ok,

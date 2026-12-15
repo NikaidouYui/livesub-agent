@@ -464,19 +464,15 @@ def run_polyphony_l2_review(
             flush=True,
         )
         try:
-            uploaded = client.upload_audio(clip_mp3, mime_type="audio/mpeg")
-            try:
-                raw_res, used_model = client.analyze_audio_json(
-                    file_uri=uploaded["uri"],
-                    prompt=prompt,
-                    json_schema=POLYPHONY_RESPONSE_SCHEMA,
-                    mime_type="audio/mpeg",
-                    model=polyphony_model,
-                    tag=tag,
-                )
-            finally:
-                if clean_remote_files and uploaded.get("name"):
-                    client.delete_file_quiet(uploaded["name"])
+            raw_res, used_model = client.analyze_audio_file_json(
+                audio_path=clip_mp3,
+                prompt=prompt,
+                json_schema=POLYPHONY_RESPONSE_SCHEMA,
+                mime_type="audio/mpeg",
+                model=polyphony_model,
+                tag=tag,
+                clean_remote=clean_remote_files,
+            )
         except Exception as exc:
             print(f"    -> [L2安全降级] {tag} 复核失败，保留 L1 原轨道继续: {str(exc)[:140]}", flush=True)
             results.append(

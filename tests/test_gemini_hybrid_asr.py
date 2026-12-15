@@ -29,6 +29,13 @@ from gemini_live_asr.aligner import (
     refine_match_span_bounds,
     to_phonetic,
 )
+from gemini_live_asr.api_client import (
+    ApiKeyPool,
+    GeminiTranscribeClient,
+    _classify_api_error,
+    mask_api_key,
+    resolve_api_keys,
+)
 from gemini_live_asr.ass_export import split_inline_harmony, write_bilingual_ass
 from gemini_live_asr.auditor import (
     audit_final_ass,
@@ -434,6 +441,106 @@ class TestGeminiHybridCore(unittest.TestCase):
         self.assertIn((202, "TAIL_ISOLATED_SHORT_MC"), types_by_line)
         self.assertNotIn((302, "TAIL_ISOLATED_SHORT_MC"), types_by_line)
         self.assertTrue(all(f["severity"] == "P1" for f in fnds))
+
+    def test_15_multi_key_rotation_and_failover(self) -> None:
+        """验证多 Key 解析去重、Round-Robin 轮询与 429 日限耗尽自动切 Key 重传。"""
+        with tempfile.TemporaryDirectory(prefix="keypool-test-") as td:
+            td_p = Path(td)
+            env_file = td_p / ".env"
+            env_file.write_text(
+                "\n".join(
+                    [
+                        "GEMINI_API_KEY=your_placeholder_key",
+                        "GEMINI_API_KEYS=key_alpha_1111, key_beta_2222",
+                        "GEMINI_API_KEY_1=key_beta_2222",
+                        "GEMINI_API_KEY_2=key_gamma_3333",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            keys = resolve_api_keys(
+                env={"GEMINI_API_KEY": "key_env_0000;key_alpha_1111"},
+                dotenv_paths=[env_file],
+                include_dotenv=True,
+                include_registry=False,
+            )
+            self.assertEqual(keys, ["key_env_0000", "key_alpha_1111", "key_beta_2222", "key_gamma_3333"])
+            self.assertEqual(mask_api_key("AIzaSyTest1234"), "...1234")
+
+            # 验证错误分类
+            cat_rpd, wait_rpd = _classify_api_error(
+                RuntimeError("HTTP 429: Rate limit exceeded (limit: 300 requests per day on Free Tier). Please retry in 16h37m29s")
+            )
+            self.assertEqual(cat_rpd, "exhausted")
+            self.assertGreater(wait_rpd, 50000.0)
+            cat_rpm, wait_rpm = _classify_api_error(RuntimeError("HTTP 429: Too Many Requests, retry in 12s"))
+            self.assertEqual(cat_rpm, "rate_limit")
+            self.assertAlmostEqual(wait_rpm, 15.0, delta=0.5)
+
+            # 验证 ApiKeyPool Round-Robin 轮询
+            pool = ApiKeyPool(["k1_aaaa", "k2_bbbb", "k3_cccc"])
+            order = [pool.acquire()[0].key for _ in range(4)]
+            self.assertEqual(order, ["k1_aaaa", "k2_bbbb", "k3_cccc", "k1_aaaa"])
+
+            # 验证 transcribe_audio_file 在 Key #1 日限 429 时自动切 Key #2 重新上传并成功，且后续跳过 Key #1
+            fake_mp3 = td_p / "clip.mp3"
+            fake_mp3.write_bytes(b"ID3dummy")
+            client = GeminiTranscribeClient(api_keys=["k1_aaaa", "k2_bbbb", "k3_cccc"])
+
+            uploaded_by: list[str] = []
+            deleted_by: list[tuple[str, str]] = []
+
+            def fake_upload(audio_path, mime_type="audio/mpeg", max_retries=4, api_key=None, fail_fast_on_key_error=False):
+                uploaded_by.append(api_key)
+                return {"name": f"files/{api_key}_f1", "uri": f"https://example.com/{api_key}_f1", "mimeType": mime_type}
+
+            def fake_transcribe(file_uri, mime_type="audio/mpeg", tag="", max_retries=5, api_key=None, fail_fast_on_key_error=False):
+                if api_key == "k1_aaaa":
+                    raise RuntimeError("HTTP 429: limit: 300 requests per day on Free Tier. Please retry in 16h0m0s")
+                return {"status": "completed", "used_key": api_key}
+
+            def fake_delete(file_name, api_key=None):
+                deleted_by.append((file_name, api_key))
+
+            client.upload_audio = fake_upload
+            client.transcribe_file_uri = fake_transcribe
+            client.delete_file_quiet = fake_delete
+
+            r1 = client.transcribe_audio_file(fake_mp3, tag="t1", clean_remote=True)
+            self.assertEqual(r1["used_key"], "k2_bbbb")
+            # 确认每个远端文件均由上传它的同一 Key 清理
+            self.assertEqual(deleted_by, [("files/k1_aaaa_f1", "k1_aaaa"), ("files/k2_bbbb_f1", "k2_bbbb")])
+
+            # 后续调用应跳过已标记日限耗尽的 k1_aaaa，在 k3_cccc 与 k2_bbbb 间轮询
+            r2 = client.transcribe_audio_file(fake_mp3, tag="t2", clean_remote=True)
+            r3 = client.transcribe_audio_file(fake_mp3, tag="t3", clean_remote=True)
+            self.assertEqual([r2["used_key"], r3["used_key"]], ["k3_cccc", "k2_bbbb"])
+            self.assertEqual(uploaded_by, ["k1_aaaa", "k2_bbbb", "k3_cccc", "k2_bbbb"])
+
+    def test_16_orphan_asr_filters_uniform_echo_keeps_real_gap(self) -> None:
+        """验证孤儿词探针过滤等步长复读回声幻觉，但绝不漏报真实新台词。"""
+        from gemini_live_asr.auditor import detect_orphan_asr_in_gaps
+
+        cues = [
+            {"lineno": 10, "track": "Main", "start": 10.0, "end": 16.0, "text": "それが何か見せつけてやる"},
+        ]
+        # 严格等步长 (0.45s) 复读前 12s 已播字幕 -> 应识别为脱锁回声幻觉并过滤
+        echo_txt = "それが何か見せつけてやる"
+        echo_words = [
+            {"text": ch, "start": 17.0 + i * 0.45, "end": 17.0 + (i + 1) * 0.45}
+            for i, ch in enumerate(echo_txt)
+        ]
+        self.assertEqual(detect_orphan_asr_in_gaps(cues, echo_words), [])
+
+        # 同为等步长，但属于全新未播出的 MC 文本 -> 必须照常报出不得漏杀
+        new_mc = "皆さん本当にありがとうございます今日もよろしく"
+        new_words = [
+            {"text": ch, "start": 17.0 + i * 0.45, "end": 17.0 + (i + 1) * 0.45}
+            for i, ch in enumerate(new_mc)
+        ]
+        res = detect_orphan_asr_in_gaps(cues, new_words)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["severity"], "P0")
 
 
 if __name__ == "__main__":
