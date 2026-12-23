@@ -8,9 +8,10 @@ venv/
 audio_separator/.venv/
 audio_separator/models/
 
-# 敏感配置
+# 敏感配置与本机首次环境自检标记
 .env
 .env.local
+.env-check.json
 
 # 临时调试与单场演唱会数据（视频、音频、中间缓存与私有成品不提交）
 scratch/

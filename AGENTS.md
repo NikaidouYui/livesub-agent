@@ -11,21 +11,28 @@
 
 ---
 
-## 一、启动前环境硬检与禁止静默降级（必做前置门禁）
+## 一、首次环境硬检与禁止静默降级（仅首次执行，免每次重检）
 
 本工作流的全部增强能力（**二级局部 `Kim_Vocal_2` 人声分离兜底、三级局部 GPU Whisper 兜底、前置 CTC+RMS 物理起止精校、交付前 `--ctc-audit` 独立物理裁判**）**均为默认启用项，禁止被当作“可选项”静默跳过**。
 
-在启动任何 Live 字幕转录或精修流程前，**必须先执行启动检查**：
-```bash
-python gemini_hybrid_asr.py --check-env
-python gemini_hybrid_asr.py --self-check
-```
-并校验以下全部就绪条件：
-1. 基础依赖：`gemini_api_key_set=true`、`pykakasi_installed=true`、`ffmpeg_available=true`、`ffprobe_available=true`；
-2. 本地 GPU / CTC 依赖：`local_gpu_venv_exists=true`，且 `local_gpu_python` 对应环境可正常导入 `torch` 与 `torchaudio`（可用 CUDA/MPS 加速为佳）。
+**首次执行与免重检规则（基于本机 `.env-check.json` 标记，已加入 `.gitignore`）**：
+1. **已通过一次即直接跳过**：启动任务前，先查看仓库根目录的 `.env-check.json`；若该文件已存在且 `"all_ready": true`，说明本机全量依赖已校验通过，**直接跳过 `--check-env` 与 `--self-check`**，立即进入下游工作流，**不要在每次新会话重复执行环境检查**。
+2. **仅在首次或异常时触发检查**：
+   - 仓库根不存在 `.env-check.json`，或其中 `"all_ready"` 不为 `true`（首次在当前机器运行，或上次检查未通过）时，执行一次：
+     ```bash
+     python gemini_hybrid_asr.py --check-env
+     python gemini_hybrid_asr.py --self-check
+     ```
+     `--check-env` 会自动探测基础依赖与本地 GPU/CTC 环境并刷新 `.env-check.json`，全部通过（`all_ready=true`）后后续所有新会话自动免检。
+   - 当用户明确要求重检、刚修改过 `.env` / 虚拟环境 / CUDA / `ffmpeg` 配置，或流水线运行出现环境/依赖类报错时，再重新执行 `--check-env` 刷新标记。
+   - 仅当修改了核心引擎代码（`gemini_hybrid_asr.py` / `gemini_live_asr/*.py`）后，再运行 `--self-check` 做回归验证。
+
+首次（或异常重检）需校验以下全部就绪条件（对应 `.env-check.json` 中 `all_ready=true`）：
+1. 基础依赖（`base_ready=true`）：`gemini_api_key_set=true`、`pykakasi_installed=true`、`ffmpeg_available=true`、`ffprobe_available=true`；
+2. 本地 GPU / CTC 依赖（`gpu_ctc_ready=true`）：`local_gpu_venv_exists=true`、`local_gpu_torch_ok=true`、`local_gpu_torchaudio_ok=true`（可用 CUDA/MPS 加速为佳）。
 
 **强制提示与禁止静默降级规则**：
-- 若任意依赖缺失、环境配置不足（如 `local_gpu_venv_exists=false`、缺少 `torchaudio`、未启用 CUDA、或 `LOCAL_GPU_PYTHON` 未指向已有虚拟环境），**严禁私自附加 `--skip-ctc-refine` / `--skip-vocal-gemini` / `--skip-local-fallback` 或省略 `--ctc-audit` 静默降级跑完**；
+- 若首次检查或异常重检发现任意依赖缺失、环境配置不足（如 `local_gpu_venv_exists=false`、缺少 `torchaudio`、未启用 CUDA、或 `LOCAL_GPU_PYTHON` 未指向已有虚拟环境），**严禁私自附加 `--skip-ctc-refine` / `--skip-vocal-gemini` / `--skip-local-fallback` 或省略 `--ctc-audit` 静默降级跑完**；
 - **必须第一时间向用户明确提示说明**：指出当前缺失的具体环境/配置、对最终精度可能带来的具体影响（如无 CTC 会导致 0.5~1.0s 级起唱吞首字与尾音早切、无局部人声兜底会导致密集编曲段覆盖下降），并给出补装/配置方案（如设置 `LOCAL_GPU_PYTHON`、建立 `audio_separator/.venv` 或安装 `requirements-gpu.txt`）；
 - **只有在用户明确确认接受降级方案后**，才允许显式传入 `--skip-*` 参数或省略 `--ctc-audit` 继续执行。
 
@@ -33,7 +40,7 @@ python gemini_hybrid_asr.py --self-check
 
 ## 二、Live 字幕一键全自动默认工作流（任意路径直入）
 
-当启动前环境检查全部通过后，用户给出**任意本地路径 / 外接硬盘 / NAS 视频或音频路径**（如 `/media/live/concert.mkv`、`~/Movies/concert.mkv` 或 `D:\Concerts\concert.mkv`）要求生成该场演唱会的中日双语字幕时，**默认直接按以下 6 步端到端全自动执行**（无需先暂停询问是否迁移路径，也无需用户手动提取 FLAC）：
+确认本机 `.env-check.json` 已就绪（`all_ready=true`）或首次环境检查通过后，用户给出**任意本地路径 / 外接硬盘 / NAS 视频或音频路径**（如 `/media/live/concert.mkv`、`~/Movies/concert.mkv` 或 `D:\Concerts\concert.mkv`）要求生成该场演唱会的中日双语字幕时，**默认直接按以下 6 步端到端全自动执行**（无需先暂停询问是否迁移路径，也无需用户手动提取 FLAC）：
 
 1. **自动建档（原视频原地只读）**：
    - 严禁拷贝大体积源视频到工作区；直接在 `live/<livename>/` 创建或复用规范项目目录。

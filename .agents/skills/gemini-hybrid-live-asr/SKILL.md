@@ -29,15 +29,16 @@ description: 使用 Gemini Transcribe 1 + 局部 GPU 兜底 + 日语读音字级
 
 # Agent 调用流程
 
-## 1. 启动前环境与逻辑硬检（禁止静默降级）
-在工作区根目录执行（Windows / macOS / Linux 通用）：
-```bash
-python gemini_hybrid_asr.py --check-env
-python gemini_hybrid_asr.py --self-check
-```
-确认 `gemini_api_key_set=true`、`pykakasi_installed=true`、`ffmpeg_available=true`、`ffprobe_available=true` 且 **`local_gpu_venv_exists=true`**（并核实 `local_gpu_python` 可导入 `torch` 与 `torchaudio`）。
+## 1. 首次环境与逻辑硬检（本机通过一次后免重检，禁止静默降级）
+- **免重检判定**：先查看工作区根目录的 `.env-check.json`（已 gitignore）。若文件存在且 `"all_ready": true`，**直接跳过本步**，无需每次新会话重复执行 `--check-env` / `--self-check`。
+- **仅在首次运行、上次未通过、环境配置变更或运行报环境错误时**，在工作区根目录执行（Windows / macOS / Linux 通用）：
+  ```bash
+  python gemini_hybrid_asr.py --check-env
+  python gemini_hybrid_asr.py --self-check
+  ```
+  `--check-env` 会统一检查 `base_ready`（`gemini_api_key_set` / `pykakasi_installed` / `ffmpeg_available` / `ffprobe_available`）与 `gpu_ctc_ready`（`local_gpu_venv_exists` / `local_gpu_torch_ok` / `local_gpu_torchaudio_ok`）并自动写入 `.env-check.json`；全部就绪（`all_ready=true`）后后续会话不再重检。
 - **默认全功能启用**：二级局部人声分离兜底、三级局部 GPU Whisper 兜底、前置纯人声 CTC+RMS 精校与交付前 `--ctc-audit` **均默认启用，不得当作可选项静默跳过**；
-- **缺失即提示**：若 `--check-env` 发现 `local_gpu_venv_exists=false` 或缺少 `torchaudio`/GPU 配置，必须立即向用户说明缺失项、精度影响与配置指引（如设置 `LOCAL_GPU_PYTHON` 或创建 `audio_separator/.venv`），**仅在用户明确授权降级后**才可加 `--skip-*` 或省略 `--ctc-audit`。
+- **缺失即提示**：若 `--check-env` 发现 `all_ready=false`（如 `local_gpu_venv_exists=false` 或缺少 `torchaudio`/GPU 配置），必须立即向用户说明缺失项、精度影响与配置指引（如设置 `LOCAL_GPU_PYTHON` 或创建 `audio_separator/.venv`），**仅在用户明确授权降级后**才可加 `--skip-*` 或省略 `--ctc-audit`。
 
 ## 2. 启动混合转录与预对齐流水线
 - **标准默认（全功能开启：三级兜底 + 前置纯人声 CTC+RMS 精校，通杀乐队 Live 与户外 EDM/重混响 Live）**：

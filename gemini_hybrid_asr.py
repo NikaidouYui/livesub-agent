@@ -11,9 +11,11 @@ Gemini Transcribe 1 + 局部 GPU 兜底 + 日语读音字级歌词预对齐统�
 """
 
 import argparse
+from datetime import datetime, timezone
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,6 +23,8 @@ from gemini_live_asr.api_client import DEFAULT_MODEL, DEFAULT_POLYPHONY_MODEL, g
 from gemini_live_asr.audio_ops import find_ffmpeg_tools, find_local_gpu_python, repo_root
 from gemini_live_asr.auditor import audit_final_ass, format_audit_report_text
 from gemini_live_asr.pipeline import PipelineConfig, run_hybrid_pipeline
+
+ENV_CHECK_CACHE_FILENAME = ".env-check.json"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -90,33 +94,125 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_check_env() -> int:
+def probe_local_gpu_packages(venv_py: Path | None) -> dict:
+    """探测本地 GPU 虚拟环境中的 torch / torchaudio 及加速后端状态。"""
+    result = {
+        "local_gpu_torch_ok": False,
+        "local_gpu_torchaudio_ok": False,
+        "local_gpu_cuda_available": False,
+        "local_gpu_mps_available": False,
+        "local_gpu_device": "none",
+    }
+    if venv_py is None or not venv_py.is_file():
+        return result
+
+    probe_code = (
+        "import json; "
+        "res = {'torch': False, 'torchaudio': False, 'cuda': False, 'mps': False}; "
+        "\ntry:\n"
+        "    import torch\n"
+        "    res['torch'] = True\n"
+        "    res['cuda'] = bool(torch.cuda.is_available())\n"
+        "    mps = getattr(getattr(torch, 'backends', None), 'mps', None)\n"
+        "    res['mps'] = bool(mps and mps.is_available())\n"
+        "except Exception:\n"
+        "    pass\n"
+        "try:\n"
+        "    import torchaudio\n"
+        "    res['torchaudio'] = True\n"
+        "except Exception:\n"
+        "    pass\n"
+        "print(json.dumps(res))"
+    )
+    try:
+        proc = subprocess.run(
+            [str(venv_py), "-c", probe_code],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0:
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            if lines:
+                data = json.loads(lines[-1])
+                result["local_gpu_torch_ok"] = bool(data.get("torch"))
+                result["local_gpu_torchaudio_ok"] = bool(data.get("torchaudio"))
+                result["local_gpu_cuda_available"] = bool(data.get("cuda"))
+                result["local_gpu_mps_available"] = bool(data.get("mps"))
+                if result["local_gpu_cuda_available"]:
+                    result["local_gpu_device"] = "cuda"
+                elif result["local_gpu_mps_available"]:
+                    result["local_gpu_device"] = "mps"
+                elif result["local_gpu_torch_ok"]:
+                    result["local_gpu_device"] = "cpu"
+    except Exception:
+        pass
+    return result
+
+
+def build_env_check_info(root: Path | None = None) -> dict:
+    """收集当前机器的基础与本地 GPU/CTC 环境状态。"""
     import platform
     import shutil
 
+    base_root = root if root is not None else repo_root()
     ff, fp = find_ffmpeg_tools()
-    root = repo_root()
-    venv_py = find_local_gpu_python(root)
-    auto_script = root / "auto_separate_and_asr.py"
+    venv_py = find_local_gpu_python(base_root)
+    auto_script = base_root / "auto_separate_and_asr.py"
     ff_ok = Path(ff).is_file() or bool(shutil.which(ff))
     fp_ok = Path(fp).is_file() or bool(shutil.which(fp))
-    info = {
+    gpu_probe = probe_local_gpu_packages(venv_py)
+
+    api_ok = has_api_key()
+    kakasi_ok = bool(importlib.util.find_spec("pykakasi"))
+    base_ready = bool(api_ok and kakasi_ok and ff_ok and fp_ok)
+    gpu_ctc_ready = bool(
+        venv_py is not None
+        and gpu_probe["local_gpu_torch_ok"]
+        and gpu_probe["local_gpu_torchaudio_ok"]
+    )
+    all_ready = bool(base_ready and gpu_ctc_ready)
+
+    return {
+        "checked_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "platform": f"{platform.system()} ({platform.machine()})",
         "python": sys.executable,
-        "gemini_api_key_set": has_api_key(),
+        "gemini_api_key_set": api_ok,
         "gemini_api_key_count": get_api_key_count(),
-        "pykakasi_installed": bool(importlib.util.find_spec("pykakasi")),
+        "pykakasi_installed": kakasi_ok,
         "ffmpeg": ff,
         "ffmpeg_available": ff_ok,
         "ffprobe": fp,
         "ffprobe_available": fp_ok,
         "local_gpu_venv_exists": venv_py is not None,
         "local_gpu_python": str(venv_py) if venv_py is not None else None,
+        **gpu_probe,
         "auto_separate_and_asr_exists": auto_script.exists(),
+        "base_ready": base_ready,
+        "gpu_ctc_ready": gpu_ctc_ready,
+        "all_ready": all_ready,
     }
+
+
+def write_env_check_cache(info: dict, cache_path: Path | None = None) -> Path | None:
+    """将环境检查结果写入本机缓存标记文件（.env-check.json），供后续会话免重复重检。"""
+    target = cache_path if cache_path is not None else (repo_root() / ENV_CHECK_CACHE_FILENAME)
+    try:
+        target.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return target
+    except OSError:
+        return None
+
+
+def run_check_env() -> int:
+    root = repo_root()
+    info = build_env_check_info(root)
+    cache_path = write_env_check_cache(info, root / ENV_CHECK_CACHE_FILENAME)
+    if cache_path is not None:
+        info["env_check_cache"] = str(cache_path)
     print(json.dumps(info, ensure_ascii=False, indent=2))
-    ok = info["gemini_api_key_set"] and info["pykakasi_installed"] and ff_ok and fp_ok
-    return 0 if ok else 1
+    return 0 if info["base_ready"] else 1
 
 
 def run_self_check() -> int:

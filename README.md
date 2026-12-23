@@ -127,13 +127,13 @@ cp .env.example .env
 > - **自动抗限流**：免费层级存在每分钟输入 Token 速率限制（TPM 约 100,000 input tokens/min）。本工具默认采用 `--workers 2` 并发，并在 `api_client.py` 中内置 **HTTP 429 自动退避重试** 与 **分片断点续跑缓存**，免费层级即可稳定跑完 2～3 小时整场演唱会；若已开通付费层级（Pay-as-you-go），可将 `--workers` 提升至 `4`–`6` 进一步提速。
 > - **安全与条款提醒**：`.gitignore` 已默认忽略 `.env`，切勿将明文 API Key 提交到公开仓库；免费层级的请求数据适用 Google AI Studio 免费版条款，如有隐私合规需求请查阅官方条款或切换付费层级。
 
-验证环境与本地自检（不发网络请求、不消耗额度）：
+验证环境与本地自检（不发网络请求、不消耗额度；**仅首次部署或变更环境时执行一次**）：
 
 ```bash
 python gemini_hybrid_asr.py --check-env
 python -m unittest discover -s tests -v
 ```
-确认输出中 `"gemini_api_key_set": true` 即可开始使用。
+确认输出中 `"gemini_api_key_set": true`（若已配置本地 GPU/CTC 环境则为 `"all_ready": true`）即可开始使用。`--check-env` 会在本地生成 `.env-check.json`（已默认 `.gitignore`），当 `"all_ready": true` 时后续 AI Agent 新会话会自动跳过重复环境检查。
 
 ### 3. 可选：启用本地人声分离兜底 & `MMS_FA` CTC 强制对齐审计
 

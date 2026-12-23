@@ -542,6 +542,29 @@ class TestGeminiHybridCore(unittest.TestCase):
         self.assertEqual(len(res), 1)
         self.assertEqual(res[0]["severity"], "P0")
 
+    def test_17_env_check_cache_payload(self) -> None:
+        """验证首次环境检查标记文件 (.env-check.json) 的写入与核心就绪字段。"""
+        from gemini_hybrid_asr import probe_local_gpu_packages, write_env_check_cache
+
+        none_probe = probe_local_gpu_packages(None)
+        self.assertFalse(none_probe["local_gpu_torch_ok"])
+        self.assertFalse(none_probe["local_gpu_torchaudio_ok"])
+        self.assertEqual(none_probe["local_gpu_device"], "none")
+
+        sample = {
+            "checked_at": "2026-12-23T21:40:00+08:00",
+            "base_ready": True,
+            "gpu_ctc_ready": True,
+            "all_ready": True,
+        }
+        with tempfile.TemporaryDirectory(prefix="env-cache-test-") as td:
+            cache_file = Path(td) / ".env-check.json"
+            written = write_env_check_cache(sample, cache_file)
+            self.assertEqual(written, cache_file)
+            loaded = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.assertTrue(loaded["all_ready"])
+            self.assertEqual(loaded["checked_at"], sample["checked_at"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
